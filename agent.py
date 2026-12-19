@@ -389,7 +389,7 @@ async def amain(cfg):
     threading.Thread(target=outbox_watcher, args=(cfg, bridge), daemon=True).start()
     threading.Thread(target=get_whisper, daemon=True).start()  # preload model
 
-    pages = "https://shreyankggowda23ai-debug.github.io/opencall/docs/"
+    pages = "https://shreyankggowda23ai-debug.github.io/opencall/"
     print("OpenCall bridge listening.", flush=True)
     print(f"Pairing link (open on your phone): {pages}?t={cfg['topic']}", flush=True)
     print("Waiting for calls (signaling topic is secret - treat the link like a password).", flush=True)

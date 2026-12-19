@@ -38,7 +38,7 @@ On first run the agent creates `config.json` with a **secret topic** and
 prints your pairing link — treat it like a password:
 
 ```
-Pairing link (open on your phone): https://shreyankggowda23ai-debug.github.io/opencall/docs/?t=opencall-<secret>
+Pairing link (open on your phone): https://shreyankggowda23ai-debug.github.io/opencall/?t=opencall-<secret>
 ```
 
 Open that link on your phone browser → **Add to Home Screen** → tap
