@@ -315,36 +315,48 @@ class Bridge:
 # ---------------------------------------------------------------- signaling
 def ntfy_publish(topic, payload):
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        f"https://ntfy.sh/{topic}", data=body,
-        headers={"Content-Type": "text/plain", "User-Agent": "opencall"},
-        method="POST",
-    )
-    try:
-        urllib.request.urlopen(req, timeout=10).read()
-    except Exception as e:
-        print("ntfy publish failed:", e, flush=True)
+    for attempt, delay in enumerate([0, 5, 15]):
+        if delay:
+            time.sleep(delay)
+        req = urllib.request.Request(
+            f"https://ntfy.sh/{topic}", data=body,
+            headers={"Content-Type": "text/plain", "User-Agent": "opencall"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=10).read()
+            return
+        except Exception as e:
+            print(f"ntfy publish failed (attempt {attempt + 1}):", e, flush=True)
 
 
 def ntfy_subscribe_loop(topic, on_message):
-    url = f"https://ntfy.sh/{topic}/json?poll=1"
-    while True:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "opencall"})
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                for raw in resp:
-                    line = raw.decode("utf-8", "ignore").strip()
-                    if not line:
-                        continue
-                    try:
-                        ev = json.loads(line)
-                    except Exception:
-                        continue
-                    if ev.get("event") == "message":
-                        on_message(ev.get("message", ""))
-        except Exception as e:
-            print("ntfy subscribe retry:", e, flush=True)
-            time.sleep(5)
+    """Persistent WebSocket subscription (one connection - no reconnect
+    storm hammering the free relay into HTTP 429). Runs its own event loop."""
+    async def _loop():
+        from aiohttp import ClientSession, WSMessageType
+        delay = 5
+        while True:
+            try:
+                async with ClientSession() as session:
+                    async with session.ws_connect(f"wss://ntfy.sh/{topic}/ws") as ws:
+                        print("[ntfy] signaling connected", flush=True)
+                        delay = 5
+                        async for msg in ws:
+                            if msg.type != WSMessageType.TEXT:
+                                continue
+                            try:
+                                ev = json.loads(msg.data)
+                            except Exception:
+                                continue
+                            if ev.get("event") == "message":
+                                on_message(ev.get("message", ""))
+            except Exception as e:
+                print(f"ntfy ws retry in {delay}s:", e, flush=True)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 120)
+
+    asyncio.run(_loop())
 
 
 def outbox_watcher(cfg, bridge):
