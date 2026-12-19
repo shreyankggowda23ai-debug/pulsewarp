@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenCall bridge: talk to your OpenCode agent over a phone call.
+"""PulseWarp bridge: talk to your OpenCode agent over a phone call.
 
 Architecture (all free, no PSTN/Twilio):
   Phone browser (docs/index.html PWA) --WebRTC (encrypted media)--> this bridge
@@ -58,7 +58,7 @@ def load_config():
     else:
         cfg = {}
     if not cfg.get("topic"):
-        cfg["topic"] = "opencall-" + uuid.uuid4().hex[:16]
+        cfg["topic"] = "pulsewarp-" + uuid.uuid4().hex[:16]
     cfg.setdefault("workdir", r"C:\Users\shrey\Documents\Default Project")
     cfg.setdefault("fake_agent", False)
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -320,7 +320,7 @@ def ntfy_publish(topic, payload):
             time.sleep(delay)
         req = urllib.request.Request(
             f"https://ntfy.sh/{topic}", data=body,
-            headers={"Content-Type": "text/plain", "User-Agent": "opencall"},
+            headers={"Content-Type": "text/plain", "User-Agent": "pulsewarp"},
             method="POST",
         )
         try:
@@ -405,8 +405,8 @@ async def amain(cfg):
     threading.Thread(target=outbox_watcher, args=(cfg, bridge), daemon=True).start()
     threading.Thread(target=get_whisper, daemon=True).start()  # preload model
 
-    pages = "https://shreyankggowda23ai-debug.github.io/opencall/"
-    print("OpenCall bridge listening.", flush=True)
+    pages = "https://shreyankggowda23ai-debug.github.io/pulsewarp/"
+    print("PulseWarp bridge listening.", flush=True)
     print(f"Pairing link (open on your phone): {pages}?t={cfg['topic']}", flush=True)
     print("Waiting for calls (signaling topic is secret - treat the link like a password).", flush=True)
     await asyncio.Event().wait()

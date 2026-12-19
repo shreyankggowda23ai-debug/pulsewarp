@@ -1,4 +1,4 @@
-# OpenCall
+# PulseWarp
 
 **Call your PC agent from your phone browser. Talk. It listens, thinks (via
 your local OpenCode), and talks back. When it needs your approval, it rings
@@ -38,7 +38,7 @@ On first run the agent creates `config.json` with a **secret topic** and
 prints your pairing link — treat it like a password:
 
 ```
-Pairing link (open on your phone): https://shreyankggowda23ai-debug.github.io/opencall/?t=opencall-<secret>
+Pairing link (open on your phone): https://shreyankggowda23ai-debug.github.io/pulsewarp/?t=pulsewarp-<secret>
 ```
 
 Open that link on your phone browser → **Add to Home Screen** → tap

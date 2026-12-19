@@ -3,50 +3,143 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#020a04">
-<title>OpenCall — talk to your agent</title>
+<meta name="theme-color" content="#01030a">
+<title>PulseWarp — talk to your agent</title>
 <style>
-  html,body{margin:0;height:100%;background:#020a04;color:#00ff41;font-family:Consolas,'Courier New',monospace}
-  body{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100dvh;padding:24px;box-sizing:border-box;text-align:center}
-  h1{font-size:15px;letter-spacing:3px;margin:0 0 6px;color:#00ff41}
-  small{color:#4ade80;letter-spacing:1px}
-  #status{margin:22px 0 8px;font-size:16px;color:#baffd0;min-height:22px}
-  #level{height:8px;width:220px;border:1px solid #00ff41;border-radius:99px;overflow:hidden;margin-bottom:26px}
-  #level>b{display:block;height:100%;width:0;background:#00ff41;transition:width .12s}
-  button{font-family:inherit;font-weight:bold;letter-spacing:2px;border:1px solid #00ff41;border-radius:999px;
-         padding:16px 34px;font-size:16px;cursor:pointer;background:#02150a;color:#00ff41}
-  button:active{transform:scale(.97)}
-  #callBtn{background:#00ff41;color:#02150a}
-  #answerBtn{display:none;background:#00ff41;color:#02150a;animation:pulse 1s infinite}
-  #hangBtn{display:none;border-color:#ff5470;color:#ff5470;background:transparent}
-  @keyframes pulse{50%{filter:brightness(1.5)}}
-  #hint{margin-top:26px;color:#2f9e44;font-size:12px;line-height:1.7;max-width:320px}
-  .row{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#01030a;color:#e8f4ff;font-family:'Segoe UI',system-ui,sans-serif;overflow:hidden}
+  #warp{position:fixed;inset:0;width:100%;height:100%;z-index:0}
+  .ui{position:relative;z-index:1;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center}
+  h1{font-size:15px;letter-spacing:6px;margin:0;color:#fff;font-weight:600}
+  h1 span{background:linear-gradient(90deg,#4da3ff,#ff5da2,#ffb347);-webkit-background-clip:text;background-clip:text;color:transparent}
+  small{color:#8ab4ff;letter-spacing:2px;font-size:11px;margin-top:4px}
+  .portal{margin-top:34px;width:168px;height:168px;border-radius:34px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    border:2px solid transparent;
+    background:linear-gradient(#05070f,#05070f) padding-box,linear-gradient(135deg,#4da3ff,#ff5da2,#ffb347) border-box;
+    box-shadow:0 0 34px rgba(77,163,255,.45),0 0 70px rgba(255,93,162,.25),inset 0 0 24px rgba(77,163,255,.18);
+    animation:idlePulse 3.2s ease-in-out infinite}
+  .portal.connected{animation:talkPulse 1.1s ease-in-out infinite}
+  @keyframes idlePulse{50%{transform:scale(1.03)}}
+  @keyframes talkPulse{50%{transform:scale(1.07);box-shadow:0 0 46px rgba(255,93,162,.55),0 0 90px rgba(255,179,71,.35)}}
+  #timer{font-size:38px;font-weight:200;letter-spacing:2px;font-variant-numeric:tabular-nums;color:#fff}
+  #timerLabel{font-size:10px;letter-spacing:3px;color:#8ab4ff}
+  #status{margin-top:20px;font-size:15px;color:#cfe8ff;min-height:22px}
+  .talktime{display:flex;gap:10px;margin-top:10px}
+  .chip{display:flex;align-items:center;gap:7px;border:1px solid rgba(138,180,255,.35);border-radius:999px;padding:7px 14px;font-size:12px;letter-spacing:1px;background:rgba(5,10,24,.55);font-variant-numeric:tabular-nums}
+  .dot{width:8px;height:8px;border-radius:50%}
+  .dot.you{background:#4da3ff;box-shadow:0 0 8px #4da3ff}
+  .dot.agent{background:#ff5da2;box-shadow:0 0 8px #ff5da2}
+  .row{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:30px}
+  button{font-family:inherit;font-weight:600;letter-spacing:2px;border-radius:999px;padding:16px 32px;font-size:15px;cursor:pointer;border:0}
+  button:active{transform:scale(.96)}
+  #callBtn,#answerBtn{background:linear-gradient(90deg,#2f7bff,#ff5da2,#ffb347);color:#fff;box-shadow:0 0 22px rgba(255,93,162,.45)}
+  #answerBtn{display:none;animation:pulseGlow 1s infinite}
+  @keyframes pulseGlow{50%{filter:brightness(1.35)}}
+  #hangBtn{display:none;background:transparent;color:#ff6b81;border:1.5px solid #ff5470}
+  #hint{margin-top:24px;color:#5b7fa6;font-size:12px;line-height:1.7;max-width:330px}
 </style>
 </head>
 <body>
-  <h1>OPEN<span style="color:#baffd0">CALL</span></h1>
-  <small>talk to your PC agent · encrypted · free</small>
+<canvas id="warp"></canvas>
+<div class="ui">
+  <h1>PULSE<span>WARP</span></h1>
+  <small>TALK TO YOUR PC AGENT · ENCRYPTED · FREE</small>
+
+  <div class="portal" id="portal">
+    <div id="timer">00:00</div>
+    <div id="timerLabel">CALL TIME</div>
+  </div>
+
   <div id="status">ready</div>
-  <div id="level"><b></b></div>
+  <div class="talktime">
+    <div class="chip"><span class="dot you"></span>YOU&nbsp;<b id="youTime">00:00</b></div>
+    <div class="chip"><span class="dot agent"></span>AGENT&nbsp;<b id="agentTime">00:00</b></div>
+  </div>
+
   <div class="row">
     <button id="callBtn">☎ CALL AGENT</button>
     <button id="answerBtn">ANSWER</button>
     <button id="hangBtn">HANG UP</button>
   </div>
-  <div id="hint">Tap Call Agent and talk.<br>When your agent needs you, this page rings for an answer.<br>
-  Keep this tab open / added to home screen.</div>
-  <audio id="remote" autoplay playsinline></audio>
+  <div id="hint">Tap Call Agent and talk — pause a second when done, I'll reply out loud.<br>When your agent needs you, this page rings for an answer.</div>
+</div>
+<audio id="remote" autoplay playsinline></audio>
 
 <script>
-const params = new URLSearchParams(location.search);
-let topic = params.get('t') || localStorage.getItem('opencall_topic') || '';
-if (topic) localStorage.setItem('opencall_topic', topic);
-const statusEl = document.getElementById('status');
-const levelBar = document.querySelector('#level>b');
-const remoteAudio = document.getElementById('remote');
-let pc = null, ws = null, levelTimer = null, analyser = null;
+// ---------- warp tunnel background ----------
+const canvas = document.getElementById('warp');
+const ctx = canvas.getContext('2d');
+let W, H, particles = [];
+const COLORS = ['79,163,255', '255,93,162', '255,179,71', '125,211,252', '244,114,182'];
+function resize() {
+  W = canvas.width = innerWidth; H = canvas.height = innerHeight;
+  ctx.fillStyle = '#01030a'; ctx.fillRect(0, 0, W, H);
+}
+addEventListener('resize', resize); resize();
+function newParticle() {
+  const a = Math.random() * Math.PI * 2;
+  return {a, d: Math.random() * 60, s: 1.2 + Math.random() * 3.4,
+          c: COLORS[Math.floor(Math.random() * COLORS.length)], w: 0.8 + Math.random() * 1.8};
+}
+for (let i = 0; i < 110; i++) { const p = newParticle(); p.d = Math.random() * Math.max(W, H) * 0.55; particles.push(p); }
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function drawWarp() {
+  ctx.fillStyle = 'rgba(1,3,10,0.20)'; ctx.fillRect(0, 0, W, H);
+  const cx = W / 2, cy = H * 0.36, maxD = Math.hypot(W, H) * 0.62;
+  for (const p of particles) {
+    const px = cx + Math.cos(p.a) * p.d, py = cy + Math.sin(p.a) * p.d;
+    p.d += p.s * (1 + p.d * 0.004);
+    const nx = cx + Math.cos(p.a) * p.d, ny = cy + Math.sin(p.a) * p.d;
+    ctx.strokeStyle = `rgba(${p.c},${Math.min(0.9, p.d / maxD + 0.15)})`;
+    ctx.lineWidth = p.w; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(nx, ny); ctx.stroke();
+    if (p.d > maxD) Object.assign(p, newParticle());
+  }
+  if (!reduced) requestAnimationFrame(drawWarp);
+}
+requestAnimationFrame(drawWarp);
 
+// ---------- timers ----------
+const timerEl = document.getElementById('timer');
+const youEl = document.getElementById('youTime');
+const agentEl = document.getElementById('agentTime');
+const portal = document.getElementById('portal');
+let callStart = null, youSec = 0, agentSec = 0, timerInt = null;
+const fmt = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function startTimers() {
+  callStart = Date.now(); youSec = 0; agentSec = 0;
+  portal.classList.add('connected');
+  timerInt = setInterval(() => {
+    timerEl.textContent = fmt((Date.now() - callStart) / 1000);
+    youEl.textContent = fmt(youSec); agentEl.textContent = fmt(agentSec);
+  }, 250);
+}
+function stopTimers() {
+  clearInterval(timerInt); timerInt = null;
+  portal.classList.remove('connected');
+  timerEl.textContent = '00:00'; youEl.textContent = '00:00'; agentEl.textContent = '00:00';
+}
+function levelMeter(stream, onSpeech) {
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ac.createMediaStreamSource(stream);
+  const an = ac.createAnalyser(); an.fftSize = 256;
+  src.connect(an);
+  const data = new Uint8Array(an.frequencyBinCount);
+  let last = Date.now();
+  return setInterval(() => {
+    const now = Date.now(); const dt = (now - last) / 1000; last = now;
+    an.getByteFrequencyData(data);
+    const avg = data.reduce((a, b) => a + b, 0) / data.length;
+    if (avg > 9) onSpeech(dt);
+  }, 200);
+}
+
+// ---------- call logic ----------
+const params = new URLSearchParams(location.search);
+let topic = params.get('t') || localStorage.getItem('pulsewarp_topic') || '';
+if (topic) localStorage.setItem('pulsewarp_topic', topic);
+const statusEl = document.getElementById('status');
+const remoteAudio = document.getElementById('remote');
+let pc = null, ws = null, meterInts = [];
 const setStatus = t => statusEl.textContent = t;
 
 function ntfyWs() {
@@ -57,7 +150,7 @@ function ntfyWs() {
     try { data = JSON.parse(JSON.parse(ev.data).message || '{}'); } catch (e) { return; }
     if (data.type === 'answer' && pc) {
       pc.setRemoteDescription({type: data.sdpType || 'answer', sdp: data.sdp})
-        .then(() => setStatus('connected — talk now'))
+        .then(() => { setStatus('connected — talk now'); })
         .catch(() => setStatus('connection failed'));
     } else if (data.type === 'call-request') {
       document.getElementById('answerBtn').style.display = '';
@@ -72,17 +165,15 @@ function ntfyWs() {
 
 function beep() {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const o = ctx.createOscillator(), g = ctx.createGain();
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ac.createOscillator(), g = ac.createGain();
     o.frequency.value = 880; g.gain.value = 0.08;
-    o.connect(g).connect(ctx.destination); o.start();
+    o.connect(g).connect(ac.destination); o.start();
     setTimeout(() => o.stop(), 180);
   } catch (e) {}
 }
 
 function publish(payload) {
-  // no-cors: ntfy.sh sends no CORS headers for publish; opaque response still
-  // delivers the message to the bridge, and the promise resolves.
   return fetch(`https://ntfy.sh/${topic}`, {method: 'POST', mode: 'no-cors', body: JSON.stringify(payload)})
     .catch(() => {});
 }
@@ -97,24 +188,12 @@ function waitIce(pc) {
   });
 }
 
-async function startMeter(stream) {
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
-  analyser = ctx.createAnalyser(); analyser.fftSize = 256;
-  ctx.createMediaStreamSource(stream).connect(analyser);
-  const data = new Uint8Array(analyser.frequencyBinCount);
-  levelTimer = setInterval(() => {
-    analyser.getByteFrequencyData(data);
-    const avg = data.reduce((a, b) => a + b, 0) / data.length;
-    levelBar.style.width = Math.min(100, avg * 1.6) + '%';
-  }, 90);
-}
-
 async function callAgent() {
   if (!topic) { setStatus('missing pairing topic — reopen your pairing link'); return; }
   setStatus('connecting… allow microphone if asked');
   try {
     const stream = await navigator.mediaDevices.getUserMedia({audio: true});
-    startMeter(stream);
+    meterInts.push(levelMeter(stream, dt => { youSec += dt; }));
     pc = new RTCPeerConnection({iceServers: [
       {urls: 'stun:stun.l.google.com:19302'},
       {urls: ['turn:openrelayproject.net:80', 'turn:openrelayproject.net:443',
@@ -122,8 +201,13 @@ async function callAgent() {
        username: 'openrelayproject', credential: 'openrelayproject'}
     ]});
     stream.getTracks().forEach(t => pc.addTrack(t, stream));
-    pc.ontrack = e => { remoteAudio.srcObject = e.streams[0]; };
+    pc.ontrack = e => {
+      remoteAudio.srcObject = e.streams[0];
+      meterInts.push(levelMeter(e.streams[0], dt => { agentSec += dt; }));
+      if (!callStart) startTimers();
+    };
     pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'connected' && !callStart) startTimers();
       if (['disconnected','failed','closed'].includes(pc.iceConnectionState)) hangup(false);
     };
     const offer = await pc.createOffer();
@@ -140,8 +224,8 @@ async function callAgent() {
 }
 
 function hangup(notify = true) {
-  if (levelTimer) clearInterval(levelTimer);
-  levelBar.style.width = '0%';
+  meterInts.forEach(clearInterval); meterInts = [];
+  stopTimers();
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   document.getElementById('callBtn').style.display = '';
   document.getElementById('hangBtn').style.display = 'none';
