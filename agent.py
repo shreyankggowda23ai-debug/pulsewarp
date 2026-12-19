@@ -334,7 +334,11 @@ def ntfy_subscribe_loop(topic, on_message):
     """Persistent WebSocket subscription (one connection - no reconnect
     storm hammering the free relay into HTTP 429). Runs its own event loop."""
     async def _loop():
-        from aiohttp import ClientSession, WSMessageType
+        from aiohttp import ClientSession
+        try:
+            from aiohttp import WSMsgType
+        except ImportError:
+            from aiohttp import WSMessageType as WSMsgType
         delay = 5
         while True:
             try:
@@ -343,7 +347,7 @@ def ntfy_subscribe_loop(topic, on_message):
                         print("[ntfy] signaling connected", flush=True)
                         delay = 5
                         async for msg in ws:
-                            if msg.type != WSMessageType.TEXT:
+                            if msg.type != WSMsgType.TEXT:
                                 continue
                             try:
                                 ev = json.loads(msg.data)
