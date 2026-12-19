@@ -1,0 +1,4 @@
+aiortc>=1.9
+faster-whisper>=1.0
+piper-tts>=1.2
+numpy>=1.26

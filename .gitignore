@@ -1,0 +1,8 @@
+config.json
+inbox/
+outbox.txt
+*.onnx
+*.onnx.json
+__pycache__/
+*.pyc
+*.log

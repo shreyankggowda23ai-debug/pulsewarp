@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#020a04">
+<title>OpenCall — talk to your agent</title>
+<style>
+  html,body{margin:0;height:100%;background:#020a04;color:#00ff41;font-family:Consolas,'Courier New',monospace}
+  body{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100dvh;padding:24px;box-sizing:border-box;text-align:center}
+  h1{font-size:15px;letter-spacing:3px;margin:0 0 6px;color:#00ff41}
+  small{color:#4ade80;letter-spacing:1px}
+  #status{margin:22px 0 8px;font-size:16px;color:#baffd0;min-height:22px}
+  #level{height:8px;width:220px;border:1px solid #00ff41;border-radius:99px;overflow:hidden;margin-bottom:26px}
+  #level>b{display:block;height:100%;width:0;background:#00ff41;transition:width .12s}
+  button{font-family:inherit;font-weight:bold;letter-spacing:2px;border:1px solid #00ff41;border-radius:999px;
+         padding:16px 34px;font-size:16px;cursor:pointer;background:#02150a;color:#00ff41}
+  button:active{transform:scale(.97)}
+  #callBtn{background:#00ff41;color:#02150a}
+  #answerBtn{display:none;background:#00ff41;color:#02150a;animation:pulse 1s infinite}
+  #hangBtn{display:none;border-color:#ff5470;color:#ff5470;background:transparent}
+  @keyframes pulse{50%{filter:brightness(1.5)}}
+  #hint{margin-top:26px;color:#2f9e44;font-size:12px;line-height:1.7;max-width:320px}
+  .row{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+</style>
+</head>
+<body>
+  <h1>OPEN<span style="color:#baffd0">CALL</span></h1>
+  <small>talk to your PC agent · encrypted · free</small>
+  <div id="status">ready</div>
+  <div id="level"><b></b></div>
+  <div class="row">
+    <button id="callBtn">☎ CALL AGENT</button>
+    <button id="answerBtn">ANSWER</button>
+    <button id="hangBtn">HANG UP</button>
+  </div>
+  <div id="hint">Tap Call Agent and talk.<br>When your agent needs you, this page rings for an answer.<br>
+  Keep this tab open / added to home screen.</div>
+  <audio id="remote" autoplay playsinline></audio>
+
+<script>
+const params = new URLSearchParams(location.search);
+let topic = params.get('t') || localStorage.getItem('opencall_topic') || '';
+if (topic) localStorage.setItem('opencall_topic', topic);
+const statusEl = document.getElementById('status');
+const levelBar = document.querySelector('#level>b');
+const remoteAudio = document.getElementById('remote');
+let pc = null, ws = null, levelTimer = null, analyser = null;
+
+const setStatus = t => statusEl.textContent = t;
+
+function ntfyWs() {
+  if (!topic) { setStatus('missing pairing topic — reopen your pairing link'); return; }
+  ws = new WebSocket(`wss://ntfy.sh/${topic}/ws`);
+  ws.onmessage = ev => {
+    let data;
+    try { data = JSON.parse(JSON.parse(ev.data).message || '{}'); } catch (e) { return; }
+    if (data.type === 'answer' && pc) {
+      pc.setRemoteDescription({type: data.sdpType || 'answer', sdp: data.sdp})
+        .then(() => setStatus('connected — talk now'))
+        .catch(() => setStatus('connection failed'));
+    } else if (data.type === 'call-request') {
+      document.getElementById('answerBtn').style.display = '';
+      setStatus('your agent wants to talk — tap ANSWER');
+      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+      beep();
+    }
+  };
+  ws.onopen = () => { if (!pc) setStatus('ready — tap CALL AGENT'); };
+  ws.onclose = () => setTimeout(ntfyWs, 3000);
+}
+
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = 880; g.gain.value = 0.08;
+    o.connect(g).connect(ctx.destination); o.start();
+    setTimeout(() => o.stop(), 180);
+  } catch (e) {}
+}
+
+function publish(payload) {
+  return fetch(`https://ntfy.sh/${topic}`, {method: 'POST', body: JSON.stringify(payload)});
+}
+
+function waitIce(pc) {
+  return new Promise(res => {
+    if (pc.iceGatheringState === 'complete') return res();
+    const t = setTimeout(res, 4000);
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); }
+    });
+  });
+}
+
+async function startMeter(stream) {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  analyser = ctx.createAnalyser(); analyser.fftSize = 256;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  levelTimer = setInterval(() => {
+    analyser.getByteFrequencyData(data);
+    const avg = data.reduce((a, b) => a + b, 0) / data.length;
+    levelBar.style.width = Math.min(100, avg * 1.6) + '%';
+  }, 90);
+}
+
+async function callAgent() {
+  if (!topic) { setStatus('missing pairing topic — reopen your pairing link'); return; }
+  setStatus('connecting… allow microphone if asked');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    startMeter(stream);
+    pc = new RTCPeerConnection({iceServers: [
+      {urls: 'stun:stun.l.google.com:19302'},
+      {urls: ['turn:openrelayproject.net:80', 'turn:openrelayproject.net:443',
+              'turns:openrelayproject.net:443'],
+       username: 'openrelayproject', credential: 'openrelayproject'}
+    ]});
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    pc.ontrack = e => { remoteAudio.srcObject = e.streams[0]; };
+    pc.oniceconnectionstatechange = () => {
+      if (['disconnected','failed','closed'].includes(pc.iceConnectionState)) hangup(false);
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitIce(pc);
+    await publish({type: 'offer', sdpType: pc.localDescription.type, sdp: pc.localDescription.sdp});
+    setStatus('ringing your agent…');
+    document.getElementById('callBtn').style.display = 'none';
+    document.getElementById('hangBtn').style.display = '';
+    document.getElementById('answerBtn').style.display = 'none';
+  } catch (e) {
+    setStatus('mic/connect error: ' + e.message);
+  }
+}
+
+function hangup(notify = true) {
+  if (levelTimer) clearInterval(levelTimer);
+  levelBar.style.width = '0%';
+  if (pc) { try { pc.close(); } catch (e) {} pc = null; }
+  document.getElementById('callBtn').style.display = '';
+  document.getElementById('hangBtn').style.display = 'none';
+  document.getElementById('answerBtn').style.display = 'none';
+  setStatus(notify ? 'ready — tap CALL AGENT' : 'call ended');
+}
+
+document.getElementById('callBtn').onclick = callAgent;
+document.getElementById('answerBtn').onclick = callAgent;
+document.getElementById('hangBtn').onclick = () => hangup();
+ntfyWs();
+</script>
+</body>
+</html>
