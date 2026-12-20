@@ -148,7 +148,7 @@ function ntfyWs() {
   ws.onmessage = ev => {
     let data;
     try { data = JSON.parse(JSON.parse(ev.data).message || '{}'); } catch (e) { return; }
-    if (data.type === 'answer' && pc) {
+    if (data.type === 'answer' && pc && pc.signalingState !== 'stable') {
       pc.setRemoteDescription({type: data.sdpType || 'answer', sdp: data.sdp})
         .then(() => { setStatus('connected — talk now'); })
         .catch(() => setStatus('connection failed'));
@@ -173,9 +173,16 @@ function beep() {
   } catch (e) {}
 }
 
-function publish(payload) {
-  return fetch(`https://ntfy.sh/${topic}`, {method: 'POST', mode: 'no-cors', body: JSON.stringify(payload)})
-    .catch(() => {});
+async function publish(payload) {
+  // no-cors: opaque but delivered. POST first, GET-publish fallback.
+  const body = JSON.stringify(payload);
+  try {
+    await fetch(`https://ntfy.sh/${topic}`, {method: 'POST', mode: 'no-cors', body});
+    return;
+  } catch (e) { /* fall through to GET publish */ }
+  try {
+    await fetch(`https://ntfy.sh/${topic}/publish?message=${encodeURIComponent(body)}`, {mode: 'no-cors'});
+  } catch (e) { /* both paths failed - ring timer/status will tell the user */ }
 }
 
 function waitIce(pc) {
@@ -213,8 +220,15 @@ async function callAgent() {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await waitIce(pc);
-    await publish({type: 'offer', sdpType: pc.localDescription.type, sdp: pc.localDescription.sdp});
+    const offerPayload = {type: 'offer', sdpType: pc.localDescription.type, sdp: pc.localDescription.sdp};
+    await publish(offerPayload);
     setStatus('ringing your agent…');
+    setTimeout(() => {
+      if (pc && pc.iceConnectionState !== 'connected') {
+        setStatus('still ringing… retrying');
+        publish(offerPayload);
+      }
+    }, 12000);
     document.getElementById('callBtn').style.display = 'none';
     document.getElementById('hangBtn').style.display = '';
     document.getElementById('answerBtn').style.display = 'none';
