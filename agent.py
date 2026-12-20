@@ -222,10 +222,12 @@ class Bridge:
         self.speak_track = QueueAudioTrack()
         self.transcripts = []          # (when, text) heard on calls
         self.pending_speak = ""        # outbox text to say at call start
+        self._greeted = False
         self._loop = None
         self._audio_tasks = []
 
     async def handle_offer(self, sdp, sdp_type):
+        self._greeted = False
         if self.pc is not None:
             try:
                 await self.pc.close()
@@ -242,10 +244,10 @@ class Bridge:
 
         @self.pc.on("iceconnectionstatechange")
         async def on_ice():
-            if self.pc and self.pc.iceConnectionState == "connected":
-                if self.pending_speak:
-                    txt, self.pending_speak = self.pending_speak, ""
-                    self.speak_track.push_text(txt)
+            if self.pc and self.pc.iceConnectionState == "connected" and not self._greeted:
+                self._greeted = True
+                txt, self.pending_speak = self.pending_speak, "PulseWarp connected. I can hear you - speak your task."
+                self.speak_track.push_text(txt)
 
         await self.pc.setRemoteDescription(RTCSessionDescription(sdp, sdp_type))
         answer = await self.pc.createAnswer()
@@ -274,7 +276,9 @@ class Bridge:
                 rms = float(np.sqrt(np.mean(samples ** 2))) if len(samples) else 0.0
                 if frames_seen % 100 == 0:
                     print(f"[audio] frames={frames_seen} rms={rms:.4f} speech={speech} buffered={sum(len(b) for b in buffer)}", flush=True)
-                if rms > 0.015:
+                if not speech and sum(len(b) for b in buffer) > SAMPLE_RATE * 2:
+                    buffer = buffer[-50:]  # trim idle silence (bounded memory)
+                if rms > 0.004:
                     speech = True
                     silence = 0.0
                 elif speech:
@@ -297,6 +301,9 @@ class Bridge:
                 asyncio.ensure_future(self._handle_utterance(utterance))
 
     async def _handle_utterance(self, samples):
+        peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
+        if 0 < peak < 0.9:
+            samples = samples * (0.9 / peak)  # AGC: quiet phone mics -> full level
         text = await asyncio.to_thread(stt, samples)
         if not text:
             return
