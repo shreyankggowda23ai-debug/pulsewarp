@@ -152,6 +152,8 @@ function ntfyWs() {
       pc.setRemoteDescription({type: data.sdpType || 'answer', sdp: data.sdp})
         .then(() => { setStatus('connected — talk now'); })
         .catch(() => setStatus('connection failed'));
+    } else if (data.type === 'candidate' && pc) {
+      pc.addIceCandidate(data.candidate).catch(() => {});
     } else if (data.type === 'call-request') {
       document.getElementById('answerBtn').style.display = '';
       setStatus('your agent wants to talk — tap ANSWER');
@@ -185,10 +187,10 @@ async function publish(payload) {
   } catch (e) { /* both paths failed - ring timer/status will tell the user */ }
 }
 
-function waitIce(pc) {
+function waitIce(pc, timeoutMs = 4000) {
   return new Promise(res => {
     if (pc.iceGatheringState === 'complete') return res();
-    const t = setTimeout(res, 4000);
+    const t = setTimeout(res, timeoutMs);
     pc.addEventListener('icegatheringstatechange', () => {
       if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); }
     });
@@ -208,6 +210,7 @@ async function callAgent() {
        username: 'openrelayproject', credential: 'openrelayproject'}
     ]});
     stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    pc.onicecandidate = e => { if (e.candidate) publish({type: 'candidate', candidate: e.candidate.toJSON()}); };
     pc.ontrack = e => {
       remoteAudio.srcObject = e.streams[0];
       meterInts.push(levelMeter(e.streams[0], dt => { agentSec += dt; }));
@@ -219,7 +222,7 @@ async function callAgent() {
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIce(pc);
+    await waitIce(pc, 900);
     const offerPayload = {type: 'offer', sdpType: pc.localDescription.type, sdp: pc.localDescription.sdp};
     await publish(offerPayload);
     setStatus('ringing your agent…');

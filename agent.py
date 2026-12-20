@@ -45,7 +45,7 @@ SILENCE_END_S = 0.8
 try:
     import numpy as np
     import av
-    from aiortc import RTCPeerConnection, RTCSessionDescription, MediaStreamTrack
+    from aiortc import RTCPeerConnection, RTCSessionDescription, RTCIceCandidate, MediaStreamTrack
     from aiortc.contrib.media import MediaStreamError
 except ImportError as e:
     print(f"Missing dependency ({e}).\nInstall with:  pip install -r requirements.txt")
@@ -236,6 +236,11 @@ class Bridge:
         self.pc = _make_peer()
         self.pc.addTrack(self.speak_track)
 
+        @self.pc.on("icecandidate")
+        def on_candidate(candidate):
+            if candidate:
+                ntfy_publish(self.cfg["topic"], {"type": "candidate", "candidate": candidate.toJSON()})
+
         @self.pc.on("track")
         def on_track(track):
             if track.kind == "audio":
@@ -252,7 +257,7 @@ class Bridge:
         await self.pc.setRemoteDescription(RTCSessionDescription(sdp, sdp_type))
         answer = await self.pc.createAnswer()
         await self.pc.setLocalDescription(answer)
-        for _ in range(60):
+        for _ in range(8):  # brief gather for host candidates; the rest trickles
             if self.pc.iceGatheringState == "complete":
                 break
             await asyncio.sleep(0.1)
@@ -400,7 +405,14 @@ async def amain(cfg):
             data = json.loads(msg)
         except Exception:
             return
-        if data.get("type") == "offer" and data.get("sdp"):
+        if data.get("type") == "candidate" and data.get("candidate") and bridge.pc:
+            async def add_cand():
+                try:
+                    await bridge.pc.addIceCandidate(RTCIceCandidate.fromJSON(data["candidate"]))
+                except Exception:
+                    pass
+            asyncio.run_coroutine_threadsafe(add_cand(), bridge._loop)
+        elif data.get("type") == "offer" and data.get("sdp"):
             async def respond():
                 print("[call] incoming offer - connecting", flush=True)
                 ans = await bridge.handle_offer(data["sdp"], data.get("sdpType", "offer"))
