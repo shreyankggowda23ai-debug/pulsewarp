@@ -17,6 +17,7 @@ This is NOT a security sandbox for the agent's tool use - same trust model
 as sitting at OpenCode yourself.
 """
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -57,11 +58,17 @@ def load_config():
         cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     else:
         cfg = {}
+    env_topic = os.environ.get("PULSEWARP_TOPIC", "").strip()
+    if env_topic:
+        cfg["topic"] = env_topic  # test override: must never overwrite the real pairing topic
     if not cfg.get("topic"):
         cfg["topic"] = "pulsewarp-" + uuid.uuid4().hex[:16]
     cfg.setdefault("workdir", r"C:\Users\shrey\Documents\Default Project")
     cfg.setdefault("fake_agent", False)
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    if os.environ.get("PULSEWARP_FAKE_AGENT") == "1":
+        cfg["fake_agent"] = True
+    if not env_topic:
+        CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return cfg
 
 
@@ -207,12 +214,19 @@ def frame_to_16k(frame):
 
 # ---------------------------------------------------------------- bridge
 def _make_peer():
+    servers = [
+        {"urls": ["stun:stun.l.google.com:19302"]},
+        {"urls": ["turn:openrelayproject.net:80", "turn:openrelayproject.net:443",
+                  "turns:openrelayproject.net:443"],
+         "username": "openrelayproject", "credential": "openrelayproject"},
+    ]
     try:
         from aiortc import RTCConfiguration, RTCIceServer
         return RTCPeerConnection(RTCConfiguration(
-            iceServers=[RTCIceServer(urls=["stun:stun.l.google.com:19302"])]))
+            iceServers=[RTCIceServer(urls=s["urls"], username=s.get("username"),
+                                     credential=s.get("credential")) for s in servers]))
     except Exception:
-        return RTCPeerConnection(iceServers=[{"urls": ["stun:stun.l.google.com:19302"]}])
+        return RTCPeerConnection(iceServers=servers)
 
 
 class Bridge:
@@ -225,9 +239,17 @@ class Bridge:
         self._greeted = False
         self._loop = None
         self._audio_tasks = []
+        self._pending_candidates = []   # phone candidates arrived too early: flush after remote desc
+        self._remote_ready = False
+        self._cand_count = 0
+        self._last_offer_hash = ""
+        self._last_answer_payloads = []
+        self._last_offer_at = 0.0
+        self._offer_parts = {}
 
     async def handle_offer(self, sdp, sdp_type):
         self._greeted = False
+        self._remote_ready = False
         if self.pc is not None:
             try:
                 await self.pc.close()
@@ -236,10 +258,8 @@ class Bridge:
         self.pc = _make_peer()
         self.pc.addTrack(self.speak_track)
 
-        @self.pc.on("icecandidate")
-        def on_candidate(candidate):
-            if candidate:
-                ntfy_publish(self.cfg["topic"], {"type": "candidate", "candidate": candidate.toJSON()})
+        # NOTE: aiortc never emits "icecandidate" events, so bridge candidates
+        # cannot trickle - they ride inline in the answer SDP (see below).
 
         @self.pc.on("track")
         def on_track(track):
@@ -255,13 +275,25 @@ class Bridge:
                 self.speak_track.push_text(txt)
 
         await self.pc.setRemoteDescription(RTCSessionDescription(sdp, sdp_type))
+        self._remote_ready = True
+        queued, self._pending_candidates = self._pending_candidates, []
+        for cand in queued:
+            try:
+                await self.pc.addIceCandidate(RTCIceCandidate.fromJSON(cand))
+            except Exception:
+                pass
+        if queued:
+            print(f"[signal] flushed {len(queued)} early phone candidate(s)", flush=True)
         answer = await self.pc.createAnswer()
         await self.pc.setLocalDescription(answer)
-        for _ in range(8):  # brief gather for host candidates; the rest trickles
+        # Candidates must be inline in this SDP (no trickle from aiortc), so
+        # wait - bounded - for gathering to produce them before answering.
+        for _ in range(50):
             if self.pc.iceGatheringState == "complete":
                 break
             await asyncio.sleep(0.1)
         ld = self.pc.localDescription
+        print(f"[call] answer SDP: {len(ld.sdp)} bytes, {ld.sdp.count('a=candidate:')} candidate(s), gather={self.pc.iceGatheringState}", flush=True)
         return {"type": ld.type, "sdp": ld.sdp}
 
     async def _consume(self, track):
@@ -327,6 +359,10 @@ class Bridge:
 # ---------------------------------------------------------------- signaling
 def ntfy_publish(topic, payload):
     body = json.dumps(payload).encode("utf-8")
+    if len(body) > 4000:
+        # ntfy.sh converts >4096-byte POST bodies into file attachments;
+        # the subscriber then gets placeholder text, not our JSON.
+        print(f"[ntfy] WARNING payload is {len(body)} bytes (>4KB relay limit) - peer will not parse it", flush=True)
     for attempt, delay in enumerate([0, 5, 15]):
         if delay:
             time.sleep(delay)
@@ -339,7 +375,13 @@ def ntfy_publish(topic, payload):
             urllib.request.urlopen(req, timeout=10).read()
             return
         except Exception as e:
-            print(f"ntfy publish failed (attempt {attempt + 1}):", e, flush=True)
+            print(f"ntfy publish failed (attempt {attempt + 1}, {len(body)} bytes):", e, flush=True)
+
+
+def bridge_publish(topic, payload):
+    """Publish a bridge-originated signal. The 'from' tag lets both sides
+    ignore their own messages echoed back by the shared relay topic."""
+    ntfy_publish(topic, dict(payload, **{"from": "bridge"}))
 
 
 def ntfy_subscribe_loop(topic, on_message):
@@ -388,7 +430,7 @@ def outbox_watcher(cfg, bridge):
             if txt and txt != last_seen:
                 last_seen = txt
                 bridge.pending_speak = txt
-                ntfy_publish(cfg["topic"], {"type": "call-request", "reason": "approval-or-update"})
+                bridge_publish(cfg["topic"], {"type": "call-request", "reason": "approval-or-update"})
                 print("[outbox] queued to speak on next call:", txt[:120], flush=True)
                 try:
                     OUTBOX_FILE.unlink()
@@ -404,20 +446,69 @@ async def amain(cfg):
         try:
             data = json.loads(msg)
         except Exception:
+            print(f"[signal] non-JSON message ignored ({len(msg)} bytes): {msg[:40]!r}", flush=True)
             return
-        if data.get("type") == "candidate" and data.get("candidate") and bridge.pc:
-            async def add_cand():
-                try:
-                    await bridge.pc.addIceCandidate(RTCIceCandidate.fromJSON(data["candidate"]))
-                except Exception:
-                    pass
-            asyncio.run_coroutine_threadsafe(add_cand(), bridge._loop)
-        elif data.get("type") == "offer" and data.get("sdp"):
+        if not isinstance(data, dict) or data.get("from") == "bridge":
+            return  # our own echo from the shared relay topic
+        kind = data.get("type")
+        if kind == "ping":
+            print("[signal] ping -> pong", flush=True)
+            bridge_publish(cfg["topic"], {"type": "pong"})
+        elif kind == "candidate" and data.get("candidate"):
+            bridge._cand_count += 1
+            if bridge.pc is not None and bridge._remote_ready:
+                pc = bridge.pc
+                cand = data["candidate"]
+
+                async def add_cand():
+                    try:
+                        await pc.addIceCandidate(RTCIceCandidate.fromJSON(cand))
+                    except Exception:
+                        pass
+                asyncio.run_coroutine_threadsafe(add_cand(), bridge._loop)
+                print(f"[signal] candidate #{bridge._cand_count} applied", flush=True)
+            else:
+                bridge._pending_candidates.append(data["candidate"])
+                print(f"[signal] candidate #{bridge._cand_count} queued (remote not ready yet)", flush=True)
+        elif kind == "offer" and data.get("sdp"):
+            if data.get("parts"):  # chunked offer: reassemble before responding
+                bridge._offer_parts[data["part"]] = data["sdp"]
+                print(f"[signal] offer part {data['part'] + 1}/{data['parts']}", flush=True)
+                if len(bridge._offer_parts) < data["parts"]:
+                    return
+                data = dict(data, sdp="".join(bridge._offer_parts[i] for i in range(data["parts"])))
+                bridge._offer_parts = {}
+
             async def respond():
-                print("[call] incoming offer - connecting", flush=True)
-                ans = await bridge.handle_offer(data["sdp"], data.get("sdpType", "offer"))
-                ntfy_publish(cfg["topic"], {"type": "answer", "sdp": ans["sdp"], "sdpType": ans["type"]})
-                print("[call] answer sent", flush=True)
+                sdp = data["sdp"]
+                offer_hash = hashlib.sha256(sdp.encode()).hexdigest()
+                now = time.time()
+                if (offer_hash == bridge._last_offer_hash and bridge._last_answer_payloads
+                        and bridge.pc is not None
+                        and bridge.pc.iceConnectionState not in ("failed", "closed")
+                        and now - bridge._last_offer_at < 60):
+                    print("[call] duplicate offer - resending cached answer", flush=True)
+                    for p in bridge._last_answer_payloads:
+                        bridge_publish(cfg["topic"], dict(p))
+                    return
+                print(f"[call] incoming offer ({len(sdp)} bytes) - connecting", flush=True)
+                ans = await bridge.handle_offer(sdp, data.get("sdpType", "offer"))
+                full = ans["sdp"]
+                single = {"type": "answer", "sdp": full, "sdpType": ans["type"]}
+                if len(json.dumps(single).encode()) <= 4000:
+                    payloads = [single]
+                else:
+                    # ntfy.sh turns >4096-byte messages into file attachments,
+                    # so a big answer SDP is relayed in ordered chunks.
+                    chunks = [full[i:i + 3000] for i in range(0, len(full), 3000)]
+                    payloads = [{"type": "answer", "part": i, "parts": len(chunks),
+                                 "sdpType": ans["type"], "sdp": c} for i, c in enumerate(chunks)]
+                bridge._last_offer_hash = offer_hash
+                bridge._last_answer_payloads = payloads
+                bridge._last_offer_at = time.time()
+                for p in payloads:
+                    bridge_publish(cfg["topic"], p)
+                print(f"[call] answer sent: {len(full)} bytes in {len(payloads)} message(s)", flush=True)
             asyncio.run_coroutine_threadsafe(respond(), bridge._loop)
 
     threading.Thread(target=ntfy_subscribe_loop, args=(cfg["topic"], on_signal), daemon=True).start()

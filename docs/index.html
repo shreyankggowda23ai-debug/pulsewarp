@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#01030a">
+<meta http-equiv="Cache-Control" content="no-cache, no-store">
 <title>PulseWarp — talk to your agent</title>
 <style>
   *{box-sizing:border-box}
@@ -24,6 +25,8 @@
   #timer{font-size:38px;font-weight:200;letter-spacing:2px;font-variant-numeric:tabular-nums;color:#fff}
   #timerLabel{font-size:10px;letter-spacing:3px;color:#8ab4ff}
   #status{margin-top:20px;font-size:15px;color:#cfe8ff;min-height:22px}
+  #bridgeState{margin-top:6px;font-size:12px;letter-spacing:1px;color:#8ab4ff;min-height:16px}
+  #debug{margin-top:6px;font-size:11px;color:#5b7fa6;min-height:16px;max-width:380px;line-height:1.5}
   .talktime{display:flex;gap:10px;margin-top:10px}
   .chip{display:flex;align-items:center;gap:7px;border:1px solid rgba(138,180,255,.35);border-radius:999px;padding:7px 14px;font-size:12px;letter-spacing:1px;background:rgba(5,10,24,.55);font-variant-numeric:tabular-nums}
   .dot{width:8px;height:8px;border-radius:50%}
@@ -51,6 +54,8 @@
   </div>
 
   <div id="status">ready</div>
+  <div id="bridgeState">bridge: checking…</div>
+  <div id="debug"></div>
   <div class="talktime">
     <div class="chip"><span class="dot you"></span>YOU&nbsp;<b id="youTime">00:00</b></div>
     <div class="chip"><span class="dot agent"></span>AGENT&nbsp;<b id="agentTime">00:00</b></div>
@@ -138,22 +143,77 @@ const params = new URLSearchParams(location.search);
 let topic = params.get('t') || localStorage.getItem('pulsewarp_topic') || '';
 if (topic) localStorage.setItem('pulsewarp_topic', topic);
 const statusEl = document.getElementById('status');
+const bridgeStateEl = document.getElementById('bridgeState');
+const debugEl = document.getElementById('debug');
 const remoteAudio = document.getElementById('remote');
 let pc = null, ws = null, meterInts = [];
 const setStatus = t => statusEl.textContent = t;
+const setDebug = t => debugEl.textContent = t;
+// Origin tag: the relay echoes every message back to its publisher, so each
+// side must ignore its own messages (they are not remote candidates!).
+const clientId = 'ph-' + Math.random().toString(36).slice(2, 10);
+let pendingCand = [], remoteReady = false, answerReceived = false, answerParts = {};
+let candSent = 0, candRecv = 0, lastPongAt = 0, pingInt = null;
+function updateBridgeState() {
+  if (!lastPongAt) { bridgeStateEl.textContent = 'bridge: checking… (same Wi-Fi recommended)'; return; }
+  const s = Math.round((Date.now() - lastPongAt) / 1000);
+  bridgeStateEl.textContent = s < 30
+    ? `bridge online ✓ · pong ${s}s ago`
+    : 'bridge: no recent pong — is the PC agent running?';
+}
+setInterval(updateBridgeState, 5000);
+
+/** ntfy.sh converts messages >4096 bytes into file attachments the peer
+ *  cannot parse — so relayed SDPs carry no inline candidates; they trickle. */
+function stripCandidates(sdp) {
+  return sdp.split(/\r?\n/).filter(l => !l.startsWith('a=candidate:')).join('\r\n') + '\r\n';
+}
+
+/** Apply the bridge's answer SDP, then flush any candidates that arrived early. */
+function applyAnswer(sdp, sdpType) {
+  pc.setRemoteDescription({type: sdpType || 'answer', sdp})
+    .then(async () => {
+      remoteReady = true;
+      setStatus('bridge answered — connecting…');
+      for (const c of pendingCand.splice(0)) { try { await pc.addIceCandidate(c); } catch (e) {} }
+    })
+    .catch(() => setStatus('connection failed — reload page and retry'));
+}
 
 function ntfyWs() {
   if (!topic) { setStatus('missing pairing topic — reopen your pairing link'); return; }
   ws = new WebSocket(`wss://ntfy.sh/${topic}/ws`);
   ws.onmessage = ev => {
+    let raw;
+    try { raw = JSON.parse(ev.data).message || ''; } catch (e) { return; }
+    if (typeof raw === 'string' && raw.startsWith('You received a file')) {
+      setDebug('relay mangled an oversized message — reload this page');
+      return;
+    }
     let data;
-    try { data = JSON.parse(JSON.parse(ev.data).message || '{}'); } catch (e) { return; }
-    if (data.type === 'answer' && pc && pc.signalingState !== 'stable') {
-      pc.setRemoteDescription({type: data.sdpType || 'answer', sdp: data.sdp})
-        .then(() => { setStatus('connected — talk now'); })
-        .catch(() => setStatus('connection failed'));
-    } else if (data.type === 'candidate' && pc) {
-      pc.addIceCandidate(data.candidate).catch(() => {});
+    try { data = JSON.parse(raw || '{}'); } catch (e) { return; }
+    if (data.from === clientId) return; // our own echo from the relay
+    if (data.type === 'pong') { lastPongAt = Date.now(); updateBridgeState(); return; }
+    if (data.type === 'answer' && pc && !answerReceived) {
+      // The bridge (aiortc) cannot trickle ICE candidates, so a large answer
+      // SDP arrives in ordered chunks that must be reassembled first.
+      if (data.parts) {
+        answerParts[data.part] = data.sdp || '';
+        setDebug(`answer part ${data.part + 1}/${data.parts} (${(data.sdp || '').length} bytes)`);
+        if (Object.keys(answerParts).length < data.parts) return;
+        const full = Array.from({length: data.parts}, (_, i) => answerParts[i] || '').join('');
+        answerReceived = true;
+        setDebug(`answer reassembled: ${full.length} bytes · bridge candidates so far: ${candRecv}`);
+        applyAnswer(full, data.sdpType);
+      } else {
+        answerReceived = true;
+        setDebug(`answer ${data.sdp.length} bytes · bridge candidates so far: ${candRecv}`);
+        applyAnswer(data.sdp, data.sdpType);
+      }
+    } else if (data.type === 'candidate') {
+      candRecv++;
+      if (pc && remoteReady) pc.addIceCandidate(data.candidate).catch(() => {});
+      else pendingCand.push(data.candidate); // arrived before answer: queue, do not drop
     } else if (data.type === 'call-request') {
       document.getElementById('answerBtn').style.display = '';
       setStatus('your agent wants to talk — tap ANSWER');
@@ -161,7 +221,8 @@ function ntfyWs() {
       beep();
     }
   };
-  ws.onopen = () => { if (!pc) setStatus('ready — tap CALL AGENT'); };
+  ws.onopen = () => { publish({type: 'ping'}); if (!pc) setStatus('ready — tap CALL AGENT'); };
+  if (!pingInt) pingInt = setInterval(() => publish({type: 'ping'}), 20000);
   ws.onclose = () => setTimeout(ntfyWs, 3000);
 }
 
@@ -177,7 +238,7 @@ function beep() {
 
 async function publish(payload) {
   // no-cors: opaque but delivered. POST first, GET-publish fallback.
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify({...payload, from: clientId});
   try {
     await fetch(`https://ntfy.sh/${topic}`, {method: 'POST', mode: 'no-cors', body});
     return;
@@ -187,22 +248,13 @@ async function publish(payload) {
   } catch (e) { /* both paths failed - ring timer/status will tell the user */ }
 }
 
-function waitIce(pc, timeoutMs = 4000) {
-  return new Promise(res => {
-    if (pc.iceGatheringState === 'complete') return res();
-    const t = setTimeout(res, timeoutMs);
-    pc.addEventListener('icegatheringstatechange', () => {
-      if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); }
-    });
-  });
-}
-
 async function callAgent() {
   if (!topic) { setStatus('missing pairing topic — reopen your pairing link'); return; }
   setStatus('connecting… allow microphone if asked');
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
     meterInts.push(levelMeter(stream, dt => { youSec += dt; }));
+    answerReceived = false; remoteReady = false; pendingCand = []; answerParts = {}; candSent = 0; candRecv = 0;
     pc = new RTCPeerConnection({iceServers: [
       {urls: 'stun:stun.l.google.com:19302'},
       {urls: ['turn:openrelayproject.net:80', 'turn:openrelayproject.net:443',
@@ -210,26 +262,38 @@ async function callAgent() {
        username: 'openrelayproject', credential: 'openrelayproject'}
     ]});
     stream.getTracks().forEach(t => pc.addTrack(t, stream));
-    pc.onicecandidate = e => { if (e.candidate) publish({type: 'candidate', candidate: e.candidate.toJSON()}); };
+    pc.onicecandidate = e => {
+      if (!e.candidate) return;
+      candSent++;
+      publish({type: 'candidate', candidate: e.candidate.toJSON()});
+      setDebug(`candidates sent: ${candSent} · from bridge: ${candRecv}`);
+    };
     pc.ontrack = e => {
       remoteAudio.srcObject = e.streams[0];
       meterInts.push(levelMeter(e.streams[0], dt => { agentSec += dt; }));
       if (!callStart) startTimers();
     };
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'connected' && !callStart) startTimers();
-      if (['disconnected','failed','closed'].includes(pc.iceConnectionState)) hangup(false);
+      const st = pc.iceConnectionState;
+      if (st === 'connected' && !callStart) { startTimers(); setStatus('connected — talk now'); }
+      else if (st === 'checking') setStatus('finding connection path…');
+      else if (st === 'disconnected') setStatus('reconnecting…'); // transient on mobile networks: do not hang up
+      else if (st === 'failed' || st === 'closed') { hangup(false); setStatus('connection failed — tap CALL again (same Wi-Fi)'); }
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIce(pc, 900);
-    const offerPayload = {type: 'offer', sdpType: pc.localDescription.type, sdp: pc.localDescription.sdp};
+    // Send immediately, stripped of inline candidates (they trickle above).
+    // Waiting for full ICE gather bloats the SDP past the relay's 4KB limit.
+    const offerSdp = stripCandidates(pc.localDescription.sdp);
+    const offerPayload = {type: 'offer', sdpType: pc.localDescription.type, sdp: offerSdp};
+    setStatus('sending call signal to bridge…');
     await publish(offerPayload);
     setStatus('ringing your agent…');
+    setDebug(`offer ${offerSdp.length} bytes · candidates sent: ${candSent}`);
     setTimeout(() => {
       if (pc && pc.iceConnectionState !== 'connected') {
-        setStatus('still ringing… retrying');
-        publish(offerPayload);
+        if (!answerReceived) { setStatus('no answer yet — retrying signal'); publish(offerPayload); }
+        else setStatus('bridge answered — still connecting, give it a few seconds');
       }
     }, 12000);
     document.getElementById('callBtn').style.display = 'none';
@@ -242,6 +306,7 @@ async function callAgent() {
 
 function hangup(notify = true) {
   meterInts.forEach(clearInterval); meterInts = [];
+  pendingCand = []; remoteReady = false; answerReceived = false; answerParts = {};
   stopTimers();
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   document.getElementById('callBtn').style.display = '';

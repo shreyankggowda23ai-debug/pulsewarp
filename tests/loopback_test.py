@@ -107,6 +107,12 @@ async def main(wav_path):
             break
         await asyncio.sleep(0.2)
     print(f"PHONE RECEIVED: frames={heard['frames']} loud_frames={heard['loud']}")
+    # STT (incl. cold model load) may finish after the first snapshot: poll again.
+    for _ in range(150):
+        if bridge.transcripts:
+            break
+        await asyncio.sleep(0.2)
+    transcripts = [t for _when, t in bridge.transcripts]
     ok = any("dictation" in t.lower() for t in transcripts) and heard["loud"] > 5
     print("LOOPBACK", "PASS" if ok else "FAIL")
     try:
